@@ -43,6 +43,8 @@ import { createCameraSpecs, extractPhotoSpecs } from '../lib/exif';
 import { fileToDataUrl, loadImageElement } from '../lib/storage';
 import { SAMPLE_SCENES } from '../lib/samples';
 import { CompositionGrid } from './CompositionGrid';
+import { LightPillButton, RecipesSheet } from './RecipesSheet';
+import { useLightRecipes } from '../hooks/useLightRecipes';
 
 interface ViewfinderViewProps {
   libraryCount: number;
@@ -227,6 +229,7 @@ export function ViewfinderView({
   const [importedUrl, setImportedUrl] = useState<string | null>(null);
   const [importedSpecs, setImportedSpecs] = useState<PhotoSpecs | null>(null);
   const [importedName, setImportedName] = useState<string>('Imported Photo');
+  const lightRecipes = useLightRecipes();
 
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -798,6 +801,12 @@ export function ViewfinderView({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <LightPillButton
+            text={lightRecipes.pillText}
+            phase={lightRecipes.info.phase}
+            onClick={lightRecipes.openSheet}
+          />
+
           <button
             onClick={onOpenGeminiSettings}
             title="Configure Gemini Free API"
@@ -1752,6 +1761,15 @@ export function ViewfinderView({
       </div>
 
       <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } } @keyframes burstBlink { from { opacity: 0.35; } to { opacity: 1; } }`}</style>
+
+      <RecipesSheet
+        open={lightRecipes.open}
+        info={lightRecipes.info}
+        isApprox={lightRecipes.isApprox}
+        recipes={lightRecipes.recipes}
+        onClose={lightRecipes.closeSheet}
+        onShuffle={lightRecipes.shuffle}
+      />
     </div>
   );
 }
