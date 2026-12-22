@@ -37,6 +37,7 @@ import {
   HSL_BANDS,
   LIGHT_LEAK_STYLES,
   renderEditedPhoto,
+  renderEditedPhotoAsync,
 } from '../lib/looks';
 import { runAutoDevelop } from '../lib/autoDevelop';
 import { analyzeWithGemini } from '../lib/gemini';
@@ -386,7 +387,7 @@ export function EditorView({
     if (!sourceImg || isExporting) return;
     setIsExporting(true);
     try {
-      const full = renderEditedPhoto(sourceImg, edit, project.specs, {
+      const full = await renderEditedPhotoAsync(sourceImg, edit, project.specs, {
         maxEdge: exportMaxEdge === 0 ? Number.POSITIVE_INFINITY : exportMaxEdge,
         includeBorder: true,
       });

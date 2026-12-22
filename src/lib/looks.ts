@@ -8,8 +8,9 @@ import type {
   NormalizedRect,
   PhotoSpecs,
 } from '../types';
-import { renderFilmicCanvas } from './develop';
 import { computeStraighten } from './straighten';
+import { processFilmicBuffer } from './renderCore';
+import { processFilmicAsync } from './renderClient';
 
 export interface FilmLookPreset {
   id: FilmLookId;
@@ -337,7 +338,9 @@ export function renderEditedPhoto(
 
     const engine = edit.develop?.engine ?? 'filmic';
     if (engine === 'filmic') {
-      renderFilmicCanvas(ictx, imgW, imgH, edit, adj, preset.colorGrade, k);
+      const imageData = ictx.getImageData(0, 0, imgW, imgH);
+      processFilmicBuffer(imageData.data, imgW, imgH, edit, adj, preset.colorGrade, k);
+      ictx.putImageData(imageData, 0, 0);
     } else {
     const imageData = ictx.getImageData(0, 0, imgW, imgH);
     const data = imageData.data;
@@ -667,6 +670,171 @@ export function renderEditedPhoto(
   octx.textAlign = 'left';
 
   return out;
+}
+
+/**
+ * Off-main-thread variant of `renderEditedPhoto` for full-res export.
+ * Runs the Filmic v2 pixel pass inside `renderWorker.ts` when Web Workers are
+ * available, falling back seamlessly to `processFilmicBuffer` on the main thread.
+ * Classic engine delegates straight to `renderEditedPhoto`.
+ */
+export async function renderEditedPhotoAsync(
+  source: HTMLImageElement | HTMLCanvasElement,
+  edit: EditState,
+  specs: PhotoSpecs,
+  options: {
+    maxEdge?: number;
+    bypassEdits?: boolean;
+    includeBorder?: boolean;
+    cropOverride?: NormalizedRect;
+    dropStale?: boolean;
+  } = {}
+): Promise<HTMLCanvasElement> {
+  const bypass = options.bypassEdits ?? false;
+  const engine = edit.develop?.engine ?? 'filmic';
+  if (bypass || engine !== 'filmic') {
+    return renderEditedPhoto(source, edit, specs, options);
+  }
+
+  const maxEdge = options.maxEdge ?? 1600;
+  const includeBorder = options.includeBorder ?? true;
+
+  const srcW = source instanceof HTMLImageElement ? source.naturalWidth || source.width : source.width;
+  const srcH = source instanceof HTMLImageElement ? source.naturalHeight || source.height : source.height;
+
+  const crop = options.cropOverride ?? edit.crop;
+  const cx = Math.max(0, Math.min(srcW - 1, Math.round(crop.x * srcW)));
+  const cy = Math.max(0, Math.min(srcH - 1, Math.round(crop.y * srcH)));
+  const cw = Math.max(16, Math.min(srcW - cx, Math.round(crop.w * srcW)));
+  const ch = Math.max(16, Math.min(srcH - cy, Math.round(crop.h * srcH)));
+
+  const scale = Math.min(1, maxEdge / Math.max(cw, ch));
+  const imgW = Math.max(16, Math.round(cw * scale));
+  const imgH = Math.max(16, Math.round(ch * scale));
+
+  const inner = document.createElement('canvas');
+  inner.width = imgW;
+  inner.height = imgH;
+  const ictx = inner.getContext('2d', { willReadFrequently: true })!;
+  ictx.imageSmoothingEnabled = true;
+  ictx.imageSmoothingQuality = 'high';
+
+  const st = computeStraighten(cw, ch, imgW, imgH, edit.straighten ?? 0);
+  if (st.active) {
+    ictx.save();
+    ictx.translate(imgW / 2, imgH / 2);
+    ictx.rotate(st.rad);
+    ictx.scale(st.scaleX, st.scaleY);
+    ictx.translate(-(cx + cw / 2), -(cy + ch / 2));
+    ictx.drawImage(source, 0, 0, srcW, srcH, 0, 0, srcW, srcH);
+    ictx.restore();
+  } else {
+    ictx.drawImage(source, cx, cy, cw, ch, 0, 0, imgW, imgH);
+  }
+
+  const preset = getLookPreset(edit.look);
+  const k = edit.lookIntensity / 100;
+  const adj = resolveAdjustments(edit);
+
+  if (adj.softness > 2) {
+    const blurCanvas = document.createElement('canvas');
+    blurCanvas.width = imgW;
+    blurCanvas.height = imgH;
+    const bctx = blurCanvas.getContext('2d')!;
+    bctx.filter = `blur(${(adj.softness / 100) * Math.max(2, imgW * 0.008)}px)`;
+    bctx.drawImage(inner, 0, 0);
+    ictx.save();
+    ictx.globalAlpha = (adj.softness / 100) * 0.4;
+    ictx.globalCompositeOperation = 'screen';
+    ictx.drawImage(blurCanvas, 0, 0);
+    ictx.restore();
+  }
+
+  const imageData = ictx.getImageData(0, 0, imgW, imgH);
+  const processed = await processFilmicAsync(imageData, edit, adj, preset.colorGrade, k, {
+    dropStale: options.dropStale,
+  });
+  ictx.putImageData(processed, 0, 0);
+
+  if (adj.halation > 4) {
+    const hCanvas = document.createElement('canvas');
+    hCanvas.width = Math.max(32, Math.round(imgW / 3));
+    hCanvas.height = Math.max(32, Math.round(imgH / 3));
+    const hctx = hCanvas.getContext('2d')!;
+    hctx.drawImage(inner, 0, 0, hCanvas.width, hCanvas.height);
+    const hd = hctx.getImageData(0, 0, hCanvas.width, hCanvas.height);
+    const p = hd.data;
+    for (let i = 0; i < p.length; i += 4) {
+      const lum = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
+      if (lum > 178) {
+        const strength = Math.pow((lum - 178) / 77, 1.35);
+        p[i] = 255 * strength;
+        p[i + 1] = 82 * strength;
+        p[i + 2] = 34 * strength;
+      } else {
+        p[i] = 0;
+        p[i + 1] = 0;
+        p[i + 2] = 0;
+      }
+    }
+    hctx.putImageData(hd, 0, 0);
+    const hAmt = adj.halation / 100;
+    ictx.save();
+    ictx.globalCompositeOperation = 'screen';
+    ictx.globalAlpha = hAmt * 0.36;
+    ictx.filter = `blur(${Math.max(6, imgW * 0.03)}px)`;
+    ictx.drawImage(hCanvas, 0, 0, imgW, imgH);
+    ictx.globalAlpha = hAmt * 0.5;
+    ictx.filter = `blur(${Math.max(2.5, imgW * 0.007)}px)`;
+    ictx.drawImage(hCanvas, 0, 0, imgW, imgH);
+    ictx.restore();
+  }
+
+  if (adj.lightLeak > 2) {
+    applyLightLeak(ictx, imgW, imgH, edit.lightLeakStyle || 'amber', adj.lightLeak);
+  }
+
+  if (adj.vignette > 2) {
+    const rad = Math.hypot(imgW, imgH) * 0.62;
+    const grad = ictx.createRadialGradient(imgW / 2, imgH / 2, rad * 0.38, imgW / 2, imgH / 2, rad);
+    grad.addColorStop(0, 'rgba(0,0,0,0)');
+    grad.addColorStop(1, `rgba(0,0,0,${(adj.vignette / 100) * 0.62})`);
+    ictx.fillStyle = grad;
+    ictx.fillRect(0, 0, imgW, imgH);
+  }
+
+  if (!includeBorder || edit.border === 'plain') {
+    return inner;
+  }
+
+  const borderOnlyEdit: EditState = {
+    ...edit,
+    crop: { x: 0, y: 0, w: 1, h: 1 },
+    straighten: 0,
+    look: 'natural',
+    lookIntensity: 0,
+    adjustments: {
+      exposure: 0, contrast: 0, highlights: 0, shadows: 0, clarity: 0,
+      warmth: 0, tint: 0, saturation: 0, vibrance: 0, fade: 0,
+      grain: 0, halation: 0, lightLeak: 0, vignette: 0, softness: 0,
+    },
+    develop: { engine: 'classic', dehaze: 0, denoise: 0, sharpen: 0, shoulder: 55 },
+    hsl: {
+      red: { hue: 0, sat: 0, lum: 0 },
+      orange: { hue: 0, sat: 0, lum: 0 },
+      yellow: { hue: 0, sat: 0, lum: 0 },
+      green: { hue: 0, sat: 0, lum: 0 },
+      aqua: { hue: 0, sat: 0, lum: 0 },
+      blue: { hue: 0, sat: 0, lum: 0 },
+      purple: { hue: 0, sat: 0, lum: 0 },
+      magenta: { hue: 0, sat: 0, lum: 0 },
+    },
+  };
+  return renderEditedPhoto(inner, borderOnlyEdit, specs, {
+    maxEdge: Math.max(imgW, imgH),
+    includeBorder: true,
+    bypassEdits: false,
+  });
 }
 
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
