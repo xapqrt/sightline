@@ -70,6 +70,37 @@ Free, local-first auto-frame camera + film darkroom (React 19 + Vite 8 + TypeScr
   (zoom monotonicity, clamping, exact inverse-map corner coverage across aspects and ±20°, synthetic
   tilted-horizon round-trip proving the sign convention levels +6°/−8°/±12.5°/±20° with zero blank pixels).
 
+## Roll Report, Culling, Duplicates & Taste Learning (Wave 4 · 0 AI tokens)
+
+- `src/lib/culling.ts` — advisory triage (`hero` / `keep` / `review` when ≥ 5 scored projects), Today's Best 3, and `dHash64` duplicate clustering (union-find, never auto-deletes).
+- `src/lib/taste.ts` — pairwise logistic preference learner over the 7 Shot Report sub-scores, persisted in `localStorage` (`sightline.taste.v1`), with Reset support.
+- `src/lib/rollReport.ts` — 36-frame roll report (avg score, trend slope, weakness histogram, longest ≥ 60 streak, drill recommendation).
+- UI: `src/components/LibraryView.tsx` filter chips + badges, `RollReportOverlay.tsx`, `TasteTrainerOverlay.tsx`.
+- `scripts/verify_roll.ts` — unit & determinism harness.
+
+## Light Math & Offline Shot Recipes (Wave 5 · 0 AI tokens)
+
+- `src/lib/sun.ts` — vendored NOAA/Meeus solar math (polar day/night + NaN-safe, zero deps).
+- `src/lib/recipes.ts` — offline shot recipes across golden hour, blue hour, twilight, daylight, night, and any-light classics with deterministic `pickRecipes`.
+- `src/hooks/useLightRecipes.ts` + `src/components/RecipesSheet.tsx` — viewfinder light pill + dismissible bottom sheet with lazy geolocation (`sightline.geo.v1`) and clock-time fallback.
+- `scripts/verify_sun.ts` — astronomical sanity checks + recipe determinism.
+
+## Off-Main-Thread Worker Rendering (Wave 6a)
+
+- `src/lib/renderCore.ts` — shared DOM-free Filmic v2 pixel processor.
+- `src/lib/renderWorker.ts` + `src/lib/renderClient.ts` — transferable zero-copy Web Worker with sync fallback.
+- `src/lib/looks.ts` (`renderEditedPhotoAsync`) + `EditorView.tsx` — full-res exports run off the main thread.
+- `scripts/verify_worker_parity.ts` — proves byte-identical sync vs worker-transfer output.
+
+## WebGPU Spike (Wave 6b · isolated) & ML Reality Check (Wave 7)
+
+- `?gpu=bench` (`src/lib/gpu/filmicLutShader.ts`, `webgpuBench.ts`, `GpuBenchView.tsx`) — isolated WGSL compute shader + tetrahedral 3D-LUT benchmark (not wired into the editor; see `docs/WEBGPU_SPIKE.md`).
+- `scripts/bench_ml.ts` + `docs/ML_REALITY.md` — flag-guarded ML benchmark stub and viability matrix.
+
+## Research Library (Start Here for Next Builds / Claude Handoff)
+
+See **[RESEARCH_INDEX.md](RESEARCH_INDEX.md)** for all 17+ architecture specs, deep computational photography research (`docs/research/2026_DEEP_COMPUTATIONAL_PHOTOGRAPHY_RESEARCH.md`), and the live spec-vs-code gap audit (`docs/research/SPEC_VS_CODE_GAP_AUDIT.md`). See **[TESTING_NOTES.md](TESTING_NOTES.md)** for device/VM verification steps.
+
 ---
 
 # React + TypeScript + Vite
